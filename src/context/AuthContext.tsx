@@ -26,6 +26,38 @@ import {
 } from '../types/erp';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'ma1989072@gmail.com';
+const OFFLINE_PROFILE_CACHE_KEY = 'taj_offline_user_profile_v1';
+
+function loadCachedUserProfile(uid: string): AppUser | null {
+  try {
+    const raw = localStorage.getItem(OFFLINE_PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      'uid' in parsed &&
+      (parsed as AppUser).uid === uid
+    ) {
+      return parsed as AppUser;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedUserProfile(userProfile: AppUser | null): void {
+  try {
+    if (!userProfile) {
+      localStorage.removeItem(OFFLINE_PROFILE_CACHE_KEY);
+    } else {
+      localStorage.setItem(OFFLINE_PROFILE_CACHE_KEY, JSON.stringify(userProfile));
+    }
+  } catch {
+    // Ignore storage failure
+  }
+}
 
 interface AuthContextValue {
   authReady: boolean;
@@ -75,6 +107,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser) return;
 
     let cancelled = false;
+    const cachedProfile = loadCachedUserProfile(firebaseUser.uid);
+    if (cachedProfile && typeof navigator !== 'undefined' && !navigator.onLine) {
+      setProfile(cachedProfile);
+      setAuthError(null);
+      setAuthReady(true);
+    }
+
     const userDocRef = doc(db, 'users', firebaseUser.uid);
 
     const ensureUserProfile = async () => {
@@ -126,6 +165,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (err) {
         if (!cancelled) {
           const message = err instanceof Error ? err.message : 'تعذر تحميل ملف المستخدم';
+          const isOfflineErr =
+            (typeof navigator !== 'undefined' && !navigator.onLine) ||
+            message.toLowerCase().includes('offline');
+          const fallback = loadCachedUserProfile(firebaseUser.uid);
+          if (isOfflineErr && fallback) {
+            setProfile(fallback);
+            setAuthError(null);
+            setAuthReady(true);
+            return;
+          }
           setAuthError(message);
           setAuthReady(true);
           try {
@@ -143,13 +192,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       userDocRef,
       (docSnap) => {
         if (docSnap.exists()) {
-          setProfile(docSnap.data() as AppUser);
+          const nextProfile = docSnap.data() as AppUser;
+          saveCachedUserProfile(nextProfile);
+          setProfile(nextProfile);
           setAuthError(null);
           setAuthReady(true);
         }
       },
       (error) => {
         const message = error instanceof Error ? error.message : 'تعذر المزامنة مع قاعدة البيانات';
+        const isOfflineErr =
+          (typeof navigator !== 'undefined' && !navigator.onLine) ||
+          message.toLowerCase().includes('offline');
+        const fallback = loadCachedUserProfile(firebaseUser.uid);
+        if (isOfflineErr && fallback) {
+          setProfile(fallback);
+          setAuthError(null);
+          setAuthReady(true);
+          return;
+        }
         setAuthError(message);
         setAuthReady(true);
         try {
@@ -183,6 +244,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     setPreviewRole(null);
+    saveCachedUserProfile(null);
     await signOut(auth);
   };
 

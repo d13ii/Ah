@@ -43,7 +43,6 @@ import { DrawerFeatureModals, DrawerModalType } from './DrawerFeatureModals';
 import { HomeView } from './HomeView';
 import { InventoryView } from './InventoryView';
 import { POSView } from './POSView';
-import { PWAInstallButton } from './PWAInstallButton';
 import { PermissionsAndSettingsView } from './PermissionsAndSettingsView';
 import { RepairsView } from './RepairsView';
 import { ReportsAndExpensesView } from './ReportsAndExpensesView';
@@ -75,6 +74,7 @@ export const AppShell: React.FC = () => {
     outOfStockProducts,
     repairs,
     pendingSyncCount,
+    isSyncingOffline,
     loadingData,
     autoSaveToast,
   } = useData();
@@ -530,36 +530,43 @@ export const AppShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* Real Offline / Cloud Sync Status */}
-            <div
-              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+            {/* Real Offline / Auto-Sync Status Button */}
+            <button
+              type="button"
+              onClick={() => setActiveDrawerModal('backup')}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
                 !isOnline
                   ? 'border-amber-400/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                  : pendingSyncCount > 0 || !inSync
+                  : isSyncingOffline || pendingSyncCount > 0 || !inSync
                     ? 'border-[#D4AF37]/50 bg-[#D4AF37]/10 text-[#B8860B] dark:text-[#D4AF37]'
-                    : 'border-[#E6DFCE] dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
+                    : 'border-[#E6DFCE] dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-[#D4AF37]/50'
               }`}
-              title="حالة المزامنة السحابية والعمل دون إنترنت"
+              title="حالة التخزين المحلي والمزامنة التلقائية مع السحابة"
             >
               {!isOnline ? (
                 <>
-                  <CloudOff className="w-3.5 h-3.5" />
-                  <span>{t.offlineMode} ({pendingSyncCount})</span>
+                  <CloudOff className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">{t.offlineMode}</span>
+                  <span className="sm:hidden">بدون نت</span>
+                  {pendingSyncCount > 0 && (
+                    <span className="font-mono-num">({pendingSyncCount})</span>
+                  )}
                 </>
-              ) : pendingSyncCount > 0 ? (
+              ) : isSyncingOffline || pendingSyncCount > 0 || !inSync ? (
                 <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>{t.syncingNow} ({pendingSyncCount})</span>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="hidden sm:inline">{t.syncingNow}</span>
+                  {pendingSyncCount > 0 && (
+                    <span className="font-mono-num">({pendingSyncCount})</span>
+                  )}
                 </>
               ) : (
                 <>
-                  <Cloud className="w-3.5 h-3.5 text-[#B8860B] dark:text-[#D4AF37]" />
-                  <span>{t.syncedCloud}</span>
+                  <Cloud className="w-3.5 h-3.5 text-[#B8860B] dark:text-[#D4AF37] shrink-0" />
+                  <span className="hidden sm:inline">{t.syncedCloud}</span>
                 </>
               )}
-            </div>
-
-            <PWAInstallButton />
+            </button>
 
             {/* Functional Smart Alerts Button */}
             <div className="relative">

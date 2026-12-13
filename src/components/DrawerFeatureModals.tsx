@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   CloudUpload,
   Copy,
   ExternalLink,
@@ -12,10 +14,12 @@ import {
   Headphones,
   History,
   MessageCircle,
+  RefreshCw,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { AutoExportFormat } from '../utils/autoBackupStorage';
 import {
   SaveMethodPreference,
@@ -60,7 +64,13 @@ export const DrawerFeatureModals: React.FC<DrawerFeatureModalsProps> = ({
     lastAutoSaveAt,
     lastAutoSaveAction,
     restoreFromAutoSnapshot,
+    pendingSyncCount,
+    offlineQueue,
+    isSyncingOffline,
+    lastCloudSyncAt,
+    syncNow,
   } = useData();
+  const { isOnline } = useOnlineStatus();
 
   const [backupBusy, setBackupBusy] = useState(false);
   const [exportingType, setExportingType] = useState<'pdf' | 'word' | 'excel' | null>(null);
@@ -265,6 +275,73 @@ export const DrawerFeatureModals: React.FC<DrawerFeatureModalsProps> = ({
                 </div>
                 <div className="text-zinc-500">الصيانة</div>
               </div>
+            </div>
+
+            {/* Offline Local Storage & Automatic Cloud Sync Panel */}
+            <div className="p-3.5 rounded-2xl border border-[#E6DFCE] dark:border-[#D4AF37]/25 bg-[#FAF8F4] dark:bg-[#09090B] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {!isOnline ? (
+                    <CloudOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  ) : isSyncingOffline ? (
+                    <RefreshCw className="w-4 h-4 text-[#B8860B] dark:text-[#D4AF37] animate-spin shrink-0" />
+                  ) : (
+                    <Cloud className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#09090B] dark:text-white">
+                      التخزين المحلي والمزامنة التلقائية
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {!isOnline
+                        ? 'أنت تعمل الآن بدون إنترنت — يتم حفظ الفواتير والصيانة محلياً.'
+                        : pendingSyncCount > 0
+                          ? `يوجد ${pendingSyncCount} عمليات محلية بانتظار المزامنة مع السحابة.`
+                          : 'البيانات المحلية متزامنة بالكامل مع قاعدة البيانات السحابية.'}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void syncNow()}
+                  disabled={!isOnline || isSyncingOffline}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#09090B] text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingOffline ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingOffline ? 'جاري الرفع...' : 'مزامنة الآن'}</span>
+                </button>
+              </div>
+
+              {offlineQueue.length > 0 && (
+                <div className="pt-2 border-t border-[#E6DFCE] dark:border-zinc-800 space-y-1.5 max-h-28 overflow-y-auto">
+                  {offlineQueue.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111115] border border-[#E6DFCE] dark:border-zinc-800"
+                    >
+                      <span className="truncate font-semibold text-[#09090B] dark:text-zinc-200">
+                        {item.label}
+                      </span>
+                      <span className="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">
+                        بانتظار الإنترنت
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {lastCloudSyncAt && (
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#E6DFCE] dark:border-zinc-800 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span>آخر مزامنة سحابية</span>
+                  <span className="font-mono-num">
+                    {new Date(lastCloudSyncAt).toLocaleTimeString('en-US', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Best Export Formats: PDF, Word (.docx), Excel (.xlsx) */}

@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
   getDocs,
   limit,
@@ -12,6 +13,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  waitForPendingWrites,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -28,6 +30,16 @@ import {
   saveDirectoryHandle,
   writeBlobToDirectoryHandle,
 } from '../utils/autoBackupStorage';
+import {
+  OfflineSyncItem,
+  clearLocalErpCache,
+  clearOfflineQueue,
+  enqueueOfflineMutation,
+  loadLocalErpCache,
+  loadOfflineQueue,
+  removeOfflineQueueByDoc,
+  saveLocalErpCache,
+} from '../utils/offlineSyncQueue';
 import {
   getCachedStoreName,
   resolveStoreName,
@@ -75,6 +87,10 @@ interface DataContextValue {
   staffInvites: StaffInvite[];
   loadingData: boolean;
   pendingSyncCount: number;
+  offlineQueue: OfflineSyncItem[];
+  isSyncingOffline: boolean;
+  lastCloudSyncAt: string | null;
+  syncNow: () => Promise<void>;
   lowStockProducts: Product[];
   outOfStockProducts: Product[];
   autoSaveEnabled: boolean;
@@ -145,6 +161,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [staffInvites, setStaffInvites] = useState<StaffInvite[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [pendingByCol, setPendingByCol] = useState<Record<string, number>>({});
+  const [offlineQueue, setOfflineQueue] = useState<OfflineSyncItem[]>(() => loadOfflineQueue());
+  const [isSyncingOffline, setIsSyncingOffline] = useState(false);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('taj_last_cloud_sync_v1');
+    } catch {
+      return null;
+    }
+  });
+  const syncInFlightRef = React.useRef(false);
 
   const [autoSaveEnabled, setAutoSaveEnabledState] = useState<boolean>(() => {
     try {
@@ -247,7 +273,23 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    setLoadingData(true);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const cached = loadLocalErpCache();
+      if (cached) {
+        if (cached.settings) setSettings(cached.settings);
+        if (Array.isArray(cached.products)) setProducts(cached.products);
+        if (Array.isArray(cached.customers)) setCustomers(cached.customers);
+        if (Array.isArray(cached.suppliers)) setSuppliers(cached.suppliers);
+        if (Array.isArray(cached.invoices)) setInvoices(cached.invoices);
+        if (Array.isArray(cached.repairs)) setRepairs(cached.repairs);
+        if (Array.isArray(cached.expenses)) setExpenses(cached.expenses);
+        setLoadingData(false);
+      } else {
+        setLoadingData(true);
+      }
+    } else {
+      setLoadingData(true);
+    }
 
     const unsubSettings = onSnapshot(
       doc(db, 'settings', 'store'),
@@ -500,7 +542,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void runOneTimeZeroReset();
   }, [isStaffActive, profile?.role, loadingData, firebaseUser]);
 
-  const pendingSyncCount = useMemo(() => {
+  const firestorePendingCount = useMemo(() => {
     const invCount = invoices.filter((i) => i.hasPendingWrites).length;
     const repCount = repairs.filter((r) => r.hasPendingWrites).length;
     const expCount = expenses.filter((e) => e.hasPendingWrites).length;
@@ -510,6 +552,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (pendingByCol.suppliers || 0);
     return invCount + repCount + expCount + colCount;
   }, [invoices, repairs, expenses, pendingByCol]);
+
+  const pendingSyncCount = useMemo(
+    () => Math.max(firestorePendingCount, offlineQueue.length),
+    [firestorePendingCount, offlineQueue.length]
+  );
 
   const outOfStockProducts = useMemo(
     () => products.filter((p) => p.stock <= 0),
@@ -521,17 +568,171 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [products]
   );
 
-  const notifyAutoSave = (actionLabel: string) => {
-    if (!autoSaveEnabled) return;
+  const notifyAutoSave = (actionLabel: string, savedOffline = false) => {
+    if (!autoSaveEnabled && !savedOffline) return;
     pendingAutoSaveReasonRef.current = actionLabel;
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
-    setAutoSaveToast(`تم الحفظ التلقائي: ${actionLabel}`);
+    setAutoSaveToast(
+      savedOffline
+        ? `تم الحفظ محلياً (بدون نت): ${actionLabel}`
+        : `تم الحفظ التلقائي: ${actionLabel}`
+    );
     toastTimerRef.current = window.setTimeout(() => {
       setAutoSaveToast(null);
-    }, 2400);
+    }, 2600);
   };
+
+  const isOfflineLikeError = (err: unknown): boolean => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+    if (!err || typeof err !== 'object') return false;
+    const code = String((err as { code?: unknown }).code || '').toLowerCase();
+    const msg = String((err as { message?: unknown }).message || '').toLowerCase();
+    return (
+      code.includes('unavailable') ||
+      code.includes('offline') ||
+      code.includes('failed-precondition') ||
+      msg.includes('offline') ||
+      msg.includes('network')
+    );
+  };
+
+  const commitWithOfflineQueue = async (
+    writePromise: Promise<void>,
+    queueItem: Omit<OfflineSyncItem, 'id' | 'createdAt'>
+  ): Promise<boolean> => {
+    const attachBackgroundCompletion = () => {
+      void writePromise
+        .then(() => {
+          setOfflineQueue(removeOfflineQueueByDoc(queueItem.collection, queueItem.docId));
+          const syncedAt = new Date().toISOString();
+          setLastCloudSyncAt(syncedAt);
+          try {
+            localStorage.setItem('taj_last_cloud_sync_v1', syncedAt);
+          } catch {
+            // Ignore storage error
+          }
+        })
+        .catch(() => {
+          // Keep entry in offline queue until a subsequent sync succeeds
+        });
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setOfflineQueue(enqueueOfflineMutation(queueItem));
+      attachBackgroundCompletion();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+      return true;
+    }
+
+    let settled = false;
+    const TIMEOUT_MS = 3500;
+    try {
+      const timedOut = await Promise.race<boolean>([
+        writePromise.then(() => {
+          settled = true;
+          return false;
+        }),
+        new Promise<boolean>((resolve) => window.setTimeout(() => resolve(true), TIMEOUT_MS)),
+      ]);
+
+      if (timedOut && !settled) {
+        setOfflineQueue(enqueueOfflineMutation(queueItem));
+        attachBackgroundCompletion();
+        return true;
+      }
+
+      const syncedAt = new Date().toISOString();
+      setLastCloudSyncAt(syncedAt);
+      try {
+        localStorage.setItem('taj_last_cloud_sync_v1', syncedAt);
+      } catch {
+        // Ignore storage error
+      }
+      return false;
+    } catch (err) {
+      if (isOfflineLikeError(err)) {
+        setOfflineQueue(enqueueOfflineMutation(queueItem));
+        attachBackgroundCompletion();
+        return true;
+      }
+      throw err;
+    }
+  };
+
+  const syncNow = React.useCallback(async () => {
+    if (!isStaffActive || syncInFlightRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    syncInFlightRef.current = true;
+    setIsSyncingOffline(true);
+    try {
+      await enableNetwork(db);
+      await waitForPendingWrites(db);
+      clearOfflineQueue();
+      setOfflineQueue([]);
+      const syncedAt = new Date().toISOString();
+      setLastCloudSyncAt(syncedAt);
+      try {
+        localStorage.setItem('taj_last_cloud_sync_v1', syncedAt);
+      } catch {
+        // Ignore storage error
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setAutoSaveToast('تمت مزامنة ورفع البيانات المحلية إلى السحابة بنجاح');
+      toastTimerRef.current = window.setTimeout(() => {
+        setAutoSaveToast(null);
+      }, 3000);
+    } catch {
+      // Retain queued items if connection drops mid-sync
+    } finally {
+      syncInFlightRef.current = false;
+      setIsSyncingOffline(false);
+    }
+  }, [isStaffActive]);
+
+  // Automatic cloud synchronization whenever network reconnects or app returns to foreground
+  useEffect(() => {
+    if (!isStaffActive) return;
+
+    const triggerSyncIfNeeded = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (offlineQueue.length > 0 || firestorePendingCount > 0) {
+        void syncNow();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSyncIfNeeded();
+      }
+    };
+
+    triggerSyncIfNeeded();
+    window.addEventListener('online', triggerSyncIfNeeded);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('online', triggerSyncIfNeeded);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isStaffActive, offlineQueue.length, firestorePendingCount, syncNow]);
+
+  // Persist local offline ERP mirror so all invoices, repairs, products, and contacts remain readable offline
+  useEffect(() => {
+    if (!isStaffActive || loadingData || isResettingRef.current) return;
+    saveLocalErpCache({
+      settings,
+      products,
+      customers,
+      suppliers,
+      invoices,
+      repairs,
+      expenses,
+    });
+  }, [isStaffActive, loadingData, settings, products, customers, suppliers, invoices, repairs, expenses]);
 
   // Persist automatic local snapshot + optional linked-folder sync whenever data updates after any add/edit/delete
   useEffect(() => {
@@ -694,21 +895,29 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       const resolvedStoreName = resolveStoreName(next.storeName);
-      await setDoc(doc(db, 'settings', 'store'), {
-        storeName: clampStr(resolvedStoreName, 100) || DEFAULT_STORE_SETTINGS.storeName,
-        storePhone: clampStr(next.storePhone || '', 40),
-        storeAddress: clampStr(next.storeAddress || '', 200),
-        taxNumber: clampStr(next.taxNumber || '', 60),
-        taxRate: Math.max(0, Math.min(100, parseArabicNumber(next.taxRate) || 0)),
-        baseCurrency: 'IQD',
-        currencies: normalizedCurrencies,
-        invoiceFooter: clampStr(next.invoiceFooter || '', 300),
-        repairTerms: clampStr(next.repairTerms || '', 500),
-        updatedBy: firebaseUser.uid,
-        updatedAt: serverTimestamp(),
-      });
+      const savedOffline = await commitWithOfflineQueue(
+        setDoc(doc(db, 'settings', 'store'), {
+          storeName: clampStr(resolvedStoreName, 100) || DEFAULT_STORE_SETTINGS.storeName,
+          storePhone: clampStr(next.storePhone || '', 40),
+          storeAddress: clampStr(next.storeAddress || '', 200),
+          taxNumber: clampStr(next.taxNumber || '', 60),
+          taxRate: Math.max(0, Math.min(100, parseArabicNumber(next.taxRate) || 0)),
+          baseCurrency: 'IQD',
+          currencies: normalizedCurrencies,
+          invoiceFooter: clampStr(next.invoiceFooter || '', 300),
+          repairTerms: clampStr(next.repairTerms || '', 500),
+          updatedBy: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        }),
+        {
+          collection: 'settings',
+          docId: 'store',
+          operation: 'update',
+          label: `إعدادات المتجر: ${resolvedStoreName}`,
+        }
+      );
       setCachedStoreName(resolvedStoreName);
-      notifyAutoSave('تحديث إعدادات المتجر');
+      notifyAutoSave('تحديث إعدادات المتجر', savedOffline);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'settings/store');
     }
@@ -731,39 +940,55 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       if (existingId) {
-        await updateDoc(doc(db, 'products', id), {
-          sku: cleanSku,
-          name: cleanName,
-          brand: cleanBrand,
-          category: product.category,
-          imei: clampStr(product.imei, 60),
-          costPrice: Math.max(0, parseArabicNumber(product.costPrice) || 0),
-          salePrice: Math.max(0, parseArabicNumber(product.salePrice) || 0),
-          stock: Math.max(0, parseArabicNumber(product.stock) || 0),
-          minStock: Math.max(0, parseArabicNumber(product.minStock) || 0),
-          warrantyMonths: Math.max(0, Math.min(120, parseArabicNumber(product.warrantyMonths) || 0)),
-          supplierId: validSupplierId,
-          updatedAt: serverTimestamp(),
-        });
-        notifyAutoSave(`تعديل المنتج: ${cleanName}`);
+        const savedOffline = await commitWithOfflineQueue(
+          updateDoc(doc(db, 'products', id), {
+            sku: cleanSku,
+            name: cleanName,
+            brand: cleanBrand,
+            category: product.category,
+            imei: clampStr(product.imei, 60),
+            costPrice: Math.max(0, parseArabicNumber(product.costPrice) || 0),
+            salePrice: Math.max(0, parseArabicNumber(product.salePrice) || 0),
+            stock: Math.max(0, parseArabicNumber(product.stock) || 0),
+            minStock: Math.max(0, parseArabicNumber(product.minStock) || 0),
+            warrantyMonths: Math.max(0, Math.min(120, parseArabicNumber(product.warrantyMonths) || 0)),
+            supplierId: validSupplierId,
+            updatedAt: serverTimestamp(),
+          }),
+          {
+            collection: 'products',
+            docId: id,
+            operation: 'update',
+            label: `تعديل منتج: ${cleanName}`,
+          }
+        );
+        notifyAutoSave(`تعديل المنتج: ${cleanName}`, savedOffline);
       } else {
-        await setDoc(doc(db, 'products', id), {
-          sku: cleanSku,
-          name: cleanName,
-          brand: cleanBrand,
-          category: product.category,
-          imei: clampStr(product.imei, 60),
-          costPrice: Math.max(0, parseArabicNumber(product.costPrice) || 0),
-          salePrice: Math.max(0, parseArabicNumber(product.salePrice) || 0),
-          stock: Math.max(0, parseArabicNumber(product.stock) || 0),
-          minStock: Math.max(0, parseArabicNumber(product.minStock) || 0),
-          warrantyMonths: Math.max(0, Math.min(120, parseArabicNumber(product.warrantyMonths) || 0)),
-          supplierId: validSupplierId,
-          createdBy: firebaseUser.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        notifyAutoSave(`إضافة المنتج: ${cleanName}`);
+        const savedOffline = await commitWithOfflineQueue(
+          setDoc(doc(db, 'products', id), {
+            sku: cleanSku,
+            name: cleanName,
+            brand: cleanBrand,
+            category: product.category,
+            imei: clampStr(product.imei, 60),
+            costPrice: Math.max(0, parseArabicNumber(product.costPrice) || 0),
+            salePrice: Math.max(0, parseArabicNumber(product.salePrice) || 0),
+            stock: Math.max(0, parseArabicNumber(product.stock) || 0),
+            minStock: Math.max(0, parseArabicNumber(product.minStock) || 0),
+            warrantyMonths: Math.max(0, Math.min(120, parseArabicNumber(product.warrantyMonths) || 0)),
+            supplierId: validSupplierId,
+            createdBy: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          {
+            collection: 'products',
+            docId: id,
+            operation: 'create',
+            label: `إضافة منتج: ${cleanName}`,
+          }
+        );
+        notifyAutoSave(`إضافة المنتج: ${cleanName}`, savedOffline);
       }
       return id;
     } catch (err) {
@@ -774,8 +999,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteProduct = async (id: string) => {
     try {
       const target = products.find((p) => p.id === id);
-      await deleteDoc(doc(db, 'products', id));
-      notifyAutoSave(`حذف منتج${target ? `: ${target.name}` : ''}`);
+      const savedOffline = await commitWithOfflineQueue(deleteDoc(doc(db, 'products', id)), {
+        collection: 'products',
+        docId: id,
+        operation: 'delete',
+        label: `حذف منتج${target ? `: ${target.name}` : ''}`,
+      });
+      notifyAutoSave(`حذف منتج${target ? `: ${target.name}` : ''}`, savedOffline);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `products/${id}`);
     }
@@ -833,8 +1063,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       }
 
-      await batch.commit();
-      notifyAutoSave(`توريد مخزون: ${product.name}`);
+      const savedOffline = await commitWithOfflineQueue(batch.commit(), {
+        collection: 'products',
+        docId: product.id,
+        operation: 'update',
+        label: `توريد مخزون: ${product.name}`,
+      });
+      notifyAutoSave(`توريد مخزون: ${product.name}`, savedOffline);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `products/${product.id}`);
     }
@@ -851,31 +1086,47 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const id = existingId || generateSafeId('cust');
     try {
       if (existingId) {
-        await updateDoc(doc(db, 'customers', id), {
-          name: cleanName,
-          phone: cleanPhone,
-          email: clampStr(customer.email, 120),
-          address: clampStr(customer.address, 200),
-          notes: clampStr(customer.notes, 300),
-          totalSpentBase: Math.max(0, parseArabicNumber(customer.totalSpentBase) || 0),
-          balanceBase: parseArabicNumber(customer.balanceBase) || 0,
-          updatedAt: serverTimestamp(),
-        });
-        notifyAutoSave(`تحديث بيانات العميل: ${cleanName}`);
+        const savedOffline = await commitWithOfflineQueue(
+          updateDoc(doc(db, 'customers', id), {
+            name: cleanName,
+            phone: cleanPhone,
+            email: clampStr(customer.email, 120),
+            address: clampStr(customer.address, 200),
+            notes: clampStr(customer.notes, 300),
+            totalSpentBase: Math.max(0, parseArabicNumber(customer.totalSpentBase) || 0),
+            balanceBase: parseArabicNumber(customer.balanceBase) || 0,
+            updatedAt: serverTimestamp(),
+          }),
+          {
+            collection: 'customers',
+            docId: id,
+            operation: 'update',
+            label: `تعديل عميل: ${cleanName}`,
+          }
+        );
+        notifyAutoSave(`تحديث بيانات العميل: ${cleanName}`, savedOffline);
       } else {
-        await setDoc(doc(db, 'customers', id), {
-          name: cleanName,
-          phone: cleanPhone,
-          email: clampStr(customer.email, 120),
-          address: clampStr(customer.address, 200),
-          notes: clampStr(customer.notes, 300),
-          totalSpentBase: Math.max(0, parseArabicNumber(customer.totalSpentBase) || 0),
-          balanceBase: parseArabicNumber(customer.balanceBase) || 0,
-          createdBy: firebaseUser.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        notifyAutoSave(`إضافة عميل جديد: ${cleanName}`);
+        const savedOffline = await commitWithOfflineQueue(
+          setDoc(doc(db, 'customers', id), {
+            name: cleanName,
+            phone: cleanPhone,
+            email: clampStr(customer.email, 120),
+            address: clampStr(customer.address, 200),
+            notes: clampStr(customer.notes, 300),
+            totalSpentBase: Math.max(0, parseArabicNumber(customer.totalSpentBase) || 0),
+            balanceBase: parseArabicNumber(customer.balanceBase) || 0,
+            createdBy: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          {
+            collection: 'customers',
+            docId: id,
+            operation: 'create',
+            label: `إضافة عميل: ${cleanName}`,
+          }
+        );
+        notifyAutoSave(`إضافة عميل جديد: ${cleanName}`, savedOffline);
       }
       return id;
     } catch (err) {
@@ -886,8 +1137,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteCustomer = async (id: string) => {
     try {
       const target = customers.find((c) => c.id === id);
-      await deleteDoc(doc(db, 'customers', id));
-      notifyAutoSave(`حذف عميل${target ? `: ${target.name}` : ''}`);
+      const savedOffline = await commitWithOfflineQueue(deleteDoc(doc(db, 'customers', id)), {
+        collection: 'customers',
+        docId: id,
+        operation: 'delete',
+        label: `حذف عميل${target ? `: ${target.name}` : ''}`,
+      });
+      notifyAutoSave(`حذف عميل${target ? `: ${target.name}` : ''}`, savedOffline);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `customers/${id}`);
     }
@@ -896,11 +1152,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const settleCustomerBalance = async (customer: Customer, paidAmountBase: number) => {
     if (paidAmountBase <= 0) return;
     try {
-      await updateDoc(doc(db, 'customers', customer.id), {
-        balanceBase: Number((customer.balanceBase - paidAmountBase).toFixed(2)),
-        updatedAt: serverTimestamp(),
-      });
-      notifyAutoSave(`تسديد دفعة عميل: ${customer.name}`);
+      const savedOffline = await commitWithOfflineQueue(
+        updateDoc(doc(db, 'customers', customer.id), {
+          balanceBase: Number((customer.balanceBase - paidAmountBase).toFixed(2)),
+          updatedAt: serverTimestamp(),
+        }),
+        {
+          collection: 'customers',
+          docId: customer.id,
+          operation: 'update',
+          label: `تسديد دفعة عميل: ${customer.name}`,
+        }
+      );
+      notifyAutoSave(`تسديد دفعة عميل: ${customer.name}`, savedOffline);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `customers/${customer.id}`);
     }
@@ -917,31 +1181,47 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const id = existingId || generateSafeId('sup');
     try {
       if (existingId) {
-        await updateDoc(doc(db, 'suppliers', id), {
-          companyName: cleanCompany,
-          contactName: clampStr(supplier.contactName, 100),
-          phone: cleanPhone,
-          email: clampStr(supplier.email, 120),
-          category: clampStr(supplier.category, 60),
-          balanceBase: parseArabicNumber(supplier.balanceBase) || 0,
-          notes: clampStr(supplier.notes, 300),
-          updatedAt: serverTimestamp(),
-        });
-        notifyAutoSave(`تحديث بيانات المورد: ${cleanCompany}`);
+        const savedOffline = await commitWithOfflineQueue(
+          updateDoc(doc(db, 'suppliers', id), {
+            companyName: cleanCompany,
+            contactName: clampStr(supplier.contactName, 100),
+            phone: cleanPhone,
+            email: clampStr(supplier.email, 120),
+            category: clampStr(supplier.category, 60),
+            balanceBase: parseArabicNumber(supplier.balanceBase) || 0,
+            notes: clampStr(supplier.notes, 300),
+            updatedAt: serverTimestamp(),
+          }),
+          {
+            collection: 'suppliers',
+            docId: id,
+            operation: 'update',
+            label: `تعديل مورد: ${cleanCompany}`,
+          }
+        );
+        notifyAutoSave(`تحديث بيانات المورد: ${cleanCompany}`, savedOffline);
       } else {
-        await setDoc(doc(db, 'suppliers', id), {
-          companyName: cleanCompany,
-          contactName: clampStr(supplier.contactName, 100),
-          phone: cleanPhone,
-          email: clampStr(supplier.email, 120),
-          category: clampStr(supplier.category, 60),
-          balanceBase: parseArabicNumber(supplier.balanceBase) || 0,
-          notes: clampStr(supplier.notes, 300),
-          createdBy: firebaseUser.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        notifyAutoSave(`إضافة مورد جديد: ${cleanCompany}`);
+        const savedOffline = await commitWithOfflineQueue(
+          setDoc(doc(db, 'suppliers', id), {
+            companyName: cleanCompany,
+            contactName: clampStr(supplier.contactName, 100),
+            phone: cleanPhone,
+            email: clampStr(supplier.email, 120),
+            category: clampStr(supplier.category, 60),
+            balanceBase: parseArabicNumber(supplier.balanceBase) || 0,
+            notes: clampStr(supplier.notes, 300),
+            createdBy: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          {
+            collection: 'suppliers',
+            docId: id,
+            operation: 'create',
+            label: `إضافة مورد: ${cleanCompany}`,
+          }
+        );
+        notifyAutoSave(`إضافة مورد جديد: ${cleanCompany}`, savedOffline);
       }
       return id;
     } catch (err) {
@@ -952,8 +1232,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteSupplier = async (id: string) => {
     try {
       const target = suppliers.find((s) => s.id === id);
-      await deleteDoc(doc(db, 'suppliers', id));
-      notifyAutoSave(`حذف مورد${target ? `: ${target.companyName}` : ''}`);
+      const savedOffline = await commitWithOfflineQueue(deleteDoc(doc(db, 'suppliers', id)), {
+        collection: 'suppliers',
+        docId: id,
+        operation: 'delete',
+        label: `حذف مورد${target ? `: ${target.companyName}` : ''}`,
+      });
+      notifyAutoSave(`حذف مورد${target ? `: ${target.companyName}` : ''}`, savedOffline);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `suppliers/${id}`);
     }
@@ -984,8 +1269,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      await batch.commit();
-      notifyAutoSave(`سداد مستحقات مورد: ${supplier.companyName}`);
+      const savedOffline = await commitWithOfflineQueue(batch.commit(), {
+        collection: 'suppliers',
+        docId: supplier.id,
+        operation: 'update',
+        label: `سداد مستحقات مورد: ${supplier.companyName}`,
+      });
+      notifyAutoSave(`سداد مستحقات مورد: ${supplier.companyName}`, savedOffline);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `suppliers/${supplier.id}`);
     }
@@ -1051,10 +1341,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      await batch.commit();
-      notifyAutoSave(`فاتورة مبيعات #${docData.invoiceNumber}`);
+      const savedOffline = await commitWithOfflineQueue(batch.commit(), {
+        collection: 'invoices',
+        docId: id,
+        operation: 'create',
+        label: `فاتورة مبيعات #${docData.invoiceNumber}`,
+      });
+      notifyAutoSave(`فاتورة مبيعات #${docData.invoiceNumber}`, savedOffline);
       return {
         id,
+        hasPendingWrites: savedOffline,
         ...docData,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -1081,8 +1377,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
         }
       }
-      await batch.commit();
-      notifyAutoSave(`إلغاء فاتورة #${invoice.invoiceNumber}`);
+      const savedOffline = await commitWithOfflineQueue(batch.commit(), {
+        collection: 'invoices',
+        docId: invoice.id,
+        operation: 'update',
+        label: `إلغاء فاتورة #${invoice.invoiceNumber}`,
+      });
+      notifyAutoSave(`إلغاء فاتورة #${invoice.invoiceNumber}`, savedOffline);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `invoices/${invoice.id}`);
     }
@@ -1146,9 +1447,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: serverTimestamp(),
         };
         batch.update(doc(db, 'repairs', id), updateData);
-        await batch.commit();
-        notifyAutoSave(`تحديث تذكرة صيانة #${existingRepair.ticketNumber}`);
-        return { ...existingRepair, ...updateData, updatedAt: new Date() };
+        const savedOffline = await commitWithOfflineQueue(batch.commit(), {
+          collection: 'repairs',
+          docId: id,
+          operation: 'update',
+          label: `تحديث تذكرة صيانة #${existingRepair.ticketNumber}`,
+        });
+        notifyAutoSave(`تحديث تذكرة صيانة #${existingRepair.ticketNumber}`, savedOffline);
+        return {
+          ...existingRepair,
+          ...updateData,
+          hasPendingWrites: savedOffline,
+          updatedAt: new Date(),
+        };
       } else {
         const createData = {
           ticketNumber: clampStr(payload.ticketNumber, 40) || `REP-${Date.now().toString().slice(-6)}`,
@@ -1176,9 +1487,20 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: serverTimestamp(),
         };
         batch.set(doc(db, 'repairs', id), createData);
-        await batch.commit();
-        notifyAutoSave(`إضافة تذكرة صيانة #${createData.ticketNumber}`);
-        return { id, ...createData, createdAt: new Date(), updatedAt: new Date() };
+        const savedOffline = await commitWithOfflineQueue(batch.commit(), {
+          collection: 'repairs',
+          docId: id,
+          operation: 'create',
+          label: `تذكرة صيانة #${createData.ticketNumber}`,
+        });
+        notifyAutoSave(`إضافة تذكرة صيانة #${createData.ticketNumber}`, savedOffline);
+        return {
+          id,
+          ...createData,
+          hasPendingWrites: savedOffline,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `repairs/${id}`);
@@ -1199,38 +1521,54 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const id = existingId || generateSafeId('exp');
     try {
       if (existingId) {
-        await updateDoc(doc(db, 'expenses', id), {
-          title: cleanTitle,
-          category: payload.category,
-          amountOriginal: Math.max(0.01, parseArabicNumber(payload.amountOriginal) || 0.01),
-          currency: clampStr(payload.currency, 10) || 'IQD',
-          exchangeRate: payload.exchangeRate > 0 ? payload.exchangeRate : 1,
-          amountBase: Math.max(0.01, parseArabicNumber(payload.amountBase) || 0.01),
-          supplierId: validSupplierId,
-          reference: clampStr(payload.reference, 80),
-          notes: clampStr(payload.notes, 300),
-          expenseDate: payload.expenseDate,
-          updatedAt: serverTimestamp(),
-        });
-        notifyAutoSave(`تعديل مصروف: ${cleanTitle}`);
+        const savedOffline = await commitWithOfflineQueue(
+          updateDoc(doc(db, 'expenses', id), {
+            title: cleanTitle,
+            category: payload.category,
+            amountOriginal: Math.max(0.01, parseArabicNumber(payload.amountOriginal) || 0.01),
+            currency: clampStr(payload.currency, 10) || 'IQD',
+            exchangeRate: payload.exchangeRate > 0 ? payload.exchangeRate : 1,
+            amountBase: Math.max(0.01, parseArabicNumber(payload.amountBase) || 0.01),
+            supplierId: validSupplierId,
+            reference: clampStr(payload.reference, 80),
+            notes: clampStr(payload.notes, 300),
+            expenseDate: payload.expenseDate,
+            updatedAt: serverTimestamp(),
+          }),
+          {
+            collection: 'expenses',
+            docId: id,
+            operation: 'update',
+            label: `تعديل مصروف: ${cleanTitle}`,
+          }
+        );
+        notifyAutoSave(`تعديل مصروف: ${cleanTitle}`, savedOffline);
       } else {
-        await setDoc(doc(db, 'expenses', id), {
-          title: cleanTitle,
-          category: payload.category,
-          amountOriginal: Math.max(0.01, parseArabicNumber(payload.amountOriginal) || 0.01),
-          currency: clampStr(payload.currency, 10) || 'IQD',
-          exchangeRate: payload.exchangeRate > 0 ? payload.exchangeRate : 1,
-          amountBase: Math.max(0.01, parseArabicNumber(payload.amountBase) || 0.01),
-          supplierId: validSupplierId,
-          reference: clampStr(payload.reference, 80),
-          notes: clampStr(payload.notes, 300),
-          expenseDate: payload.expenseDate,
-          createdBy: firebaseUser.uid,
-          createdByName: clampStr(profile?.displayName || 'محاسب', 100) || 'محاسب',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        notifyAutoSave(`إضافة مصروف: ${cleanTitle}`);
+        const savedOffline = await commitWithOfflineQueue(
+          setDoc(doc(db, 'expenses', id), {
+            title: cleanTitle,
+            category: payload.category,
+            amountOriginal: Math.max(0.01, parseArabicNumber(payload.amountOriginal) || 0.01),
+            currency: clampStr(payload.currency, 10) || 'IQD',
+            exchangeRate: payload.exchangeRate > 0 ? payload.exchangeRate : 1,
+            amountBase: Math.max(0.01, parseArabicNumber(payload.amountBase) || 0.01),
+            supplierId: validSupplierId,
+            reference: clampStr(payload.reference, 80),
+            notes: clampStr(payload.notes, 300),
+            expenseDate: payload.expenseDate,
+            createdBy: firebaseUser.uid,
+            createdByName: clampStr(profile?.displayName || 'محاسب', 100) || 'محاسب',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          {
+            collection: 'expenses',
+            docId: id,
+            operation: 'create',
+            label: `إضافة مصروف: ${cleanTitle}`,
+          }
+        );
+        notifyAutoSave(`إضافة مصروف: ${cleanTitle}`, savedOffline);
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `expenses/${id}`);
@@ -1240,8 +1578,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteExpense = async (id: string) => {
     try {
       const target = expenses.find((e) => e.id === id);
-      await deleteDoc(doc(db, 'expenses', id));
-      notifyAutoSave(`حذف مصروف${target ? `: ${target.title}` : ''}`);
+      const savedOffline = await commitWithOfflineQueue(deleteDoc(doc(db, 'expenses', id)), {
+        collection: 'expenses',
+        docId: id,
+        operation: 'delete',
+        label: `حذف مصروف${target ? `: ${target.title}` : ''}`,
+      });
+      notifyAutoSave(`حذف مصروف${target ? `: ${target.title}` : ''}`, savedOffline);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `expenses/${id}`);
     }
@@ -1313,6 +1656,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // Ignore localStorage failure
     }
+    clearLocalErpCache();
+    setOfflineQueue([]);
     await clearAutoBackupStorage();
     setLastAutoSaveAt(null);
     setLastAutoSaveAction(null);
@@ -1465,6 +1810,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         staffInvites,
         loadingData,
         pendingSyncCount,
+        offlineQueue,
+        isSyncingOffline,
+        lastCloudSyncAt,
+        syncNow,
         lowStockProducts,
         outOfStockProducts,
         autoSaveEnabled,
