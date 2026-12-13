@@ -30,6 +30,8 @@ export default defineConfig(() => {
           theme_color: '#09090B',
           background_color: '#09090B',
           display: 'standalone',
+          display_override: ['standalone', 'fullscreen'],
+          prefer_related_applications: false,
           orientation: 'any',
           start_url: '/',
           scope: '/',
