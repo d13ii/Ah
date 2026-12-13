@@ -1,0 +1,6 @@
+{
+  "name": "تاج موبايل — نظام المبيعات والصيانة",
+  "description": "نظام متكامل لإدارة مبيعات أجهزة الموبايل ومراكز الصيانة والمخزون والفواتير والتقارير المالية مع تعدد العملات والمزامنة السحابية والعمل دون إنترنت.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

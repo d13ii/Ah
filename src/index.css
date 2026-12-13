@@ -1,0 +1,237 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Cairo', 'Tajawal', sans-serif;
+    --font-body: 'Tajawal', 'Cairo', sans-serif;
+    --font-mono: 'IBM Plex Mono', monospace;
+  }
+
+  body {
+    font-family: var(--font-body);
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(184, 134, 11, 0.35);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.65);
+}
+
+/* Intro Video & Brand Emblem Motion Sequence */
+@keyframes tajFrameIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes tajCrownSettle {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.86);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(1px) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tajSheenSweep {
+  0% {
+    transform: translateX(-40px) rotate(24deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(220px) rotate(24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes tajTextReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(16px);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes tajHaloBreath {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+}
+
+.taj-logo-frame {
+  transform-origin: center;
+  animation: tajFrameIn 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.taj-logo-phone {
+  opacity: 0;
+  transform-origin: center;
+  animation: tajFrameIn 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.25s forwards;
+}
+
+.taj-logo-crown {
+  opacity: 0;
+  transform-origin: center;
+  animation: tajCrownSettle 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.65s forwards;
+}
+
+.taj-logo-circuit {
+  opacity: 0;
+  animation: tajTextReveal 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.95s forwards;
+}
+
+.taj-logo-sheen {
+  opacity: 0;
+  animation: tajSheenSweep 1.25s cubic-bezier(0.22, 1, 0.36, 1) 1.15s forwards;
+}
+
+.taj-intro-halo {
+  opacity: 0;
+  animation: tajHaloBreath 2.2s cubic-bezier(0.16, 1, 0.3, 1) 0.4s forwards;
+}
+
+.taj-intro-title {
+  opacity: 0;
+  animation: tajTextReveal 0.8s cubic-bezier(0.16, 1, 0.3, 1) 1.05s forwards;
+}
+
+.taj-intro-subtitle {
+  opacity: 0;
+  animation: tajTextReveal 0.8s cubic-bezier(0.16, 1, 0.3, 1) 1.35s forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .taj-logo-frame,
+  .taj-logo-phone,
+  .taj-logo-crown,
+  .taj-logo-circuit,
+  .taj-intro-halo,
+  .taj-intro-title,
+  .taj-intro-subtitle {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+
+  .taj-logo-sheen {
+    display: none;
+  }
+}
+
+/* Direct Print Support for Invoices & Repair Receipts */
+#print-only-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 8mm;
+  }
+
+  html, body, #root, #root > div, #root * {
+    overflow: visible !important;
+  }
+
+  html, body, #root, #root > div {
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  body.is-printing-receipt #root {
+    display: none !important;
+  }
+
+  body.is-printing-receipt #print-only-root {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  body:not(.is-printing-receipt) * {
+    visibility: hidden !important;
+  }
+
+  body:not(.is-printing-receipt) #printable-receipt,
+  body:not(.is-printing-receipt) #printable-receipt * {
+    visibility: visible !important;
+  }
+
+  body:not(.is-printing-receipt) #printable-receipt {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    z-index: 99999 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}

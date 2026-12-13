@@ -1,0 +1,612 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ====================
+    // Global Primitives
+    // ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalId(id) {
+      return id is string && id.size() <= 128 && (id == '' || id.matches('^[a-zA-Z0-9_\\-]+$'));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'ma1989072@gmail.com';
+    }
+
+    function hasUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser() &&
+        hasUserDoc() &&
+        getUserData().isActive == true &&
+        getUserData().role == 'admin'
+      );
+    }
+
+    function isActiveStaff() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser() &&
+        hasUserDoc() &&
+        getUserData().isActive == true &&
+        getUserData().role in ['admin', 'manager', 'cashier', 'technician', 'accountant']
+      );
+    }
+
+    function hasPermission(perm) {
+      return isAdmin() || (
+        isActiveStaff() &&
+        getUserData().permissions[perm] == true
+      );
+    }
+
+    function inviteDocPath() {
+      return /databases/$(database)/documents/staff_invites/$(request.auth.token.email.lower().replace('[^a-z0-9]', '_'));
+    }
+
+    function hasMatchingInvite() {
+      return isVerifiedUser() &&
+        exists(inviteDocPath()) &&
+        get(inviteDocPath()).data.email == request.auth.token.email.lower();
+    }
+
+    function isValidPermissionsMap(perms) {
+      return perms is map &&
+        perms.keys().hasAll([
+          'pos_create', 'pos_discount', 'pos_void',
+          'inventory_view', 'inventory_edit',
+          'repairs_view', 'repairs_manage',
+          'customers_manage', 'suppliers_manage',
+          'expenses_manage', 'reports_view', 'reports_export',
+          'settings_manage', 'users_manage'
+        ]) &&
+        perms.keys().hasOnly([
+          'pos_create', 'pos_discount', 'pos_void',
+          'inventory_view', 'inventory_edit',
+          'repairs_view', 'repairs_manage',
+          'customers_manage', 'suppliers_manage',
+          'expenses_manage', 'reports_view', 'reports_export',
+          'settings_manage', 'users_manage'
+        ]) &&
+        perms.pos_create is bool &&
+        perms.pos_discount is bool &&
+        perms.pos_void is bool &&
+        perms.inventory_view is bool &&
+        perms.inventory_edit is bool &&
+        perms.repairs_view is bool &&
+        perms.repairs_manage is bool &&
+        perms.customers_manage is bool &&
+        perms.suppliers_manage is bool &&
+        perms.expenses_manage is bool &&
+        perms.reports_view is bool &&
+        perms.reports_export is bool &&
+        perms.settings_manage is bool &&
+        perms.users_manage is bool;
+    }
+
+    function isAllFalsePermissions(perms) {
+      return perms.pos_create == false &&
+        perms.pos_discount == false &&
+        perms.pos_void == false &&
+        perms.inventory_view == false &&
+        perms.inventory_edit == false &&
+        perms.repairs_view == false &&
+        perms.repairs_manage == false &&
+        perms.customers_manage == false &&
+        perms.suppliers_manage == false &&
+        perms.expenses_manage == false &&
+        perms.reports_view == false &&
+        perms.reports_export == false &&
+        perms.settings_manage == false &&
+        perms.users_manage == false;
+    }
+
+    // ====================
+    // Validation Blueprints
+    // ====================
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'isActive', 'permissions', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'isActive', 'permissions', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        data.role in ['admin', 'manager', 'cashier', 'technician', 'accountant', 'pending'] &&
+        data.isActive is bool &&
+        isValidPermissionsMap(data.permissions) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'permissions', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'displayName', 'role', 'permissions', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role in ['admin', 'manager', 'cashier', 'technician', 'accountant'] &&
+        isValidPermissionsMap(data.permissions) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['storeName', 'storePhone', 'storeAddress', 'taxNumber', 'taxRate', 'baseCurrency', 'currencies', 'invoiceFooter', 'repairTerms', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['storeName', 'storePhone', 'storeAddress', 'taxNumber', 'taxRate', 'baseCurrency', 'currencies', 'invoiceFooter', 'repairTerms', 'updatedBy', 'updatedAt']) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100 &&
+        data.storePhone is string && data.storePhone.size() <= 40 &&
+        data.storeAddress is string && data.storeAddress.size() <= 200 &&
+        data.taxNumber is string && data.taxNumber.size() <= 60 &&
+        data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100 &&
+        data.baseCurrency is string && data.baseCurrency.size() >= 2 && data.baseCurrency.size() <= 10 &&
+        data.currencies is list && data.currencies.size() >= 1 && data.currencies.size() <= 10 && data.currencies[0] is map &&
+        data.invoiceFooter is string && data.invoiceFooter.size() <= 300 &&
+        data.repairTerms is string && data.repairTerms.size() <= 500 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['sku', 'name', 'brand', 'category', 'imei', 'costPrice', 'salePrice', 'stock', 'minStock', 'warrantyMonths', 'supplierId', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['sku', 'name', 'brand', 'category', 'imei', 'costPrice', 'salePrice', 'stock', 'minStock', 'warrantyMonths', 'supplierId', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 60 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 60 &&
+        data.category in ['phones', 'accessories', 'parts', 'used_phones'] &&
+        data.imei is string && data.imei.size() <= 60 &&
+        data.costPrice is number && data.costPrice >= 0 &&
+        data.salePrice is number && data.salePrice >= 0 &&
+        data.stock is number && data.stock >= 0 &&
+        data.minStock is number && data.minStock >= 0 &&
+        data.warrantyMonths is number && data.warrantyMonths >= 0 && data.warrantyMonths <= 120 &&
+        isOptionalId(data.supplierId) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['name', 'phone', 'email', 'address', 'notes', 'totalSpentBase', 'balanceBase', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'phone', 'email', 'address', 'notes', 'totalSpentBase', 'balanceBase', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 30 &&
+        data.email is string && data.email.size() <= 120 &&
+        data.address is string && data.address.size() <= 200 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.totalSpentBase is number && data.totalSpentBase >= 0 &&
+        data.balanceBase is number &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['companyName', 'contactName', 'phone', 'email', 'category', 'balanceBase', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['companyName', 'contactName', 'phone', 'email', 'category', 'balanceBase', 'notes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
+        data.contactName is string && data.contactName.size() <= 100 &&
+        data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 30 &&
+        data.email is string && data.email.size() <= 120 &&
+        data.category is string && data.category.size() <= 60 &&
+        data.balanceBase is number &&
+        data.notes is string && data.notes.size() <= 300 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'currency', 'exchangeRate', 'items', 'subtotalBase', 'discountBase', 'taxBase', 'totalBase', 'totalCostBase', 'paidAmountBase', 'paymentMethod', 'status', 'notes', 'cashierId', 'cashierName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'currency', 'exchangeRate', 'items', 'subtotalBase', 'discountBase', 'taxBase', 'totalBase', 'totalCostBase', 'paidAmountBase', 'paymentMethod', 'status', 'notes', 'cashierId', 'cashierName', 'createdAt', 'updatedAt']) &&
+        data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40 &&
+        isOptionalId(data.customerId) &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        data.customerPhone is string && data.customerPhone.size() <= 30 &&
+        data.currency is string && data.currency.size() >= 2 && data.currency.size() <= 10 &&
+        data.exchangeRate is number && data.exchangeRate > 0 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+        data.subtotalBase is number && data.subtotalBase >= 0 &&
+        data.discountBase is number && data.discountBase >= 0 &&
+        data.taxBase is number && data.taxBase >= 0 &&
+        data.totalBase is number && data.totalBase >= 0 &&
+        data.totalCostBase is number && data.totalCostBase >= 0 &&
+        data.paidAmountBase is number && data.paidAmountBase >= 0 &&
+        data.paymentMethod in ['cash', 'card', 'transfer', 'credit'] &&
+        data.status in ['completed', 'voided'] &&
+        data.notes is string && data.notes.size() <= 300 &&
+        isValidId(data.cashierId) &&
+        data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRepair(data) {
+      return data.keys().hasAll(['ticketNumber', 'customerId', 'customerName', 'customerPhone', 'deviceBrand', 'deviceModel', 'imei', 'passcode', 'issueDescription', 'diagnosisNotes', 'status', 'currency', 'exchangeRate', 'partsUsed', 'partsCostBase', 'laborFeeBase', 'totalBase', 'depositBase', 'technicianId', 'technicianName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ticketNumber', 'customerId', 'customerName', 'customerPhone', 'deviceBrand', 'deviceModel', 'imei', 'passcode', 'issueDescription', 'diagnosisNotes', 'status', 'currency', 'exchangeRate', 'partsUsed', 'partsCostBase', 'laborFeeBase', 'totalBase', 'depositBase', 'technicianId', 'technicianName', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.ticketNumber is string && data.ticketNumber.size() >= 1 && data.ticketNumber.size() <= 40 &&
+        isOptionalId(data.customerId) &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        data.customerPhone is string && data.customerPhone.size() >= 1 && data.customerPhone.size() <= 30 &&
+        data.deviceBrand is string && data.deviceBrand.size() >= 1 && data.deviceBrand.size() <= 60 &&
+        data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 80 &&
+        data.imei is string && data.imei.size() <= 60 &&
+        data.passcode is string && data.passcode.size() <= 40 &&
+        data.issueDescription is string && data.issueDescription.size() >= 1 && data.issueDescription.size() <= 500 &&
+        data.diagnosisNotes is string && data.diagnosisNotes.size() <= 500 &&
+        data.status in ['received', 'diagnosing', 'waiting_parts', 'repairing', 'ready', 'delivered', 'cancelled'] &&
+        data.currency is string && data.currency.size() >= 2 && data.currency.size() <= 10 &&
+        data.exchangeRate is number && data.exchangeRate > 0 &&
+        data.partsUsed is list && data.partsUsed.size() <= 20 && (data.partsUsed.size() == 0 || data.partsUsed[0] is map) &&
+        data.partsCostBase is number && data.partsCostBase >= 0 &&
+        data.laborFeeBase is number && data.laborFeeBase >= 0 &&
+        data.totalBase is number && data.totalBase >= 0 &&
+        data.depositBase is number && data.depositBase >= 0 &&
+        isOptionalId(data.technicianId) &&
+        data.technicianName is string && data.technicianName.size() <= 100 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['title', 'category', 'amountOriginal', 'currency', 'exchangeRate', 'amountBase', 'supplierId', 'reference', 'notes', 'expenseDate', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'category', 'amountOriginal', 'currency', 'exchangeRate', 'amountBase', 'supplierId', 'reference', 'notes', 'expenseDate', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.category in ['rent', 'salaries', 'utilities', 'inventory_purchase', 'marketing', 'maintenance', 'other'] &&
+        data.amountOriginal is number && data.amountOriginal > 0 &&
+        data.currency is string && data.currency.size() >= 2 && data.currency.size() <= 10 &&
+        data.exchangeRate is number && data.exchangeRate > 0 &&
+        data.amountBase is number && data.amountBase > 0 &&
+        isOptionalId(data.supplierId) &&
+        data.reference is string && data.reference.size() <= 80 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.expenseDate is string && data.expenseDate.size() == 10 && data.expenseDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ====================
+    // Collection Rules
+    // ====================
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin() || hasPermission('users_manage'));
+      allow list: if isVerifiedUser() && (isAdmin() || hasPermission('users_manage'));
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUser(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isBootstrapAdmin() && isOwner(userId) && incoming().role == 'admin' && incoming().isActive == true) ||
+          isAdmin() ||
+          hasPermission('users_manage') ||
+          (
+            isOwner(userId) &&
+            incoming().email == request.auth.token.email &&
+            hasMatchingInvite() &&
+            incoming().role == get(inviteDocPath()).data.role &&
+            incoming().permissions == get(inviteDocPath()).data.permissions &&
+            incoming().isActive == true
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().email == request.auth.token.email &&
+            !hasMatchingInvite() &&
+            incoming().role == 'pending' &&
+            incoming().isActive == false &&
+            isAllFalsePermissions(incoming().permissions)
+          )
+        );
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (isAdmin() || hasPermission('users_manage')) &&
+            existing().email != 'ma1989072@gmail.com' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'permissions', 'displayName', 'photoURL', 'updatedAt'])
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin() && !isOwner(userId) && existing().email != 'ma1989072@gmail.com';
+    }
+
+    match /staff_invites/{inviteId} {
+      allow get: if isVerifiedUser() && isValidId(inviteId) && (
+        isAdmin() ||
+        hasPermission('users_manage') ||
+        existing().email == request.auth.token.email.lower()
+      );
+      allow list: if isVerifiedUser() && (isAdmin() || hasPermission('users_manage'));
+
+      allow create: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidStaffInvite(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || hasPermission('users_manage'));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidStaffInvite(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'permissions', 'updatedAt']) &&
+        (isAdmin() || hasPermission('users_manage'));
+
+      allow delete: if isVerifiedUser() && isValidId(inviteId) && (isAdmin() || hasPermission('users_manage'));
+    }
+
+    match /settings/{settingId} {
+      allow get: if isVerifiedUser() && isValidId(settingId) && isActiveStaff();
+      allow list: if isVerifiedUser() && isActiveStaff();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        isValidSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || hasPermission('settings_manage'));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        isValidSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'storePhone', 'storeAddress', 'taxNumber', 'taxRate', 'baseCurrency', 'currencies', 'invoiceFooter', 'repairTerms', 'updatedBy', 'updatedAt']) &&
+        (isAdmin() || hasPermission('settings_manage'));
+    }
+
+    match /products/{productId} {
+      allow get: if isVerifiedUser() && isValidId(productId) && isActiveStaff();
+      allow list: if isVerifiedUser() && isActiveStaff();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().supplierId == '' || exists(/databases/$(database)/documents/suppliers/$(incoming().supplierId)) || existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplierId))) &&
+        (isAdmin() || hasPermission('inventory_edit'));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (isAdmin() || hasPermission('inventory_edit')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'brand', 'category', 'imei', 'costPrice', 'salePrice', 'stock', 'minStock', 'warrantyMonths', 'supplierId', 'updatedAt'])
+          ) ||
+          (
+            (hasPermission('pos_create') || hasPermission('repairs_manage')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(productId) && (isAdmin() || hasPermission('inventory_edit'));
+    }
+
+    match /customers/{customerId} {
+      allow get: if isVerifiedUser() && isValidId(customerId) && isActiveStaff();
+      allow list: if isVerifiedUser() && isActiveStaff();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(customerId) &&
+        isValidCustomer(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || hasPermission('customers_manage') || hasPermission('pos_create') || hasPermission('repairs_manage'));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(customerId) &&
+        isValidCustomer(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (isAdmin() || hasPermission('customers_manage')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'address', 'notes', 'totalSpentBase', 'balanceBase', 'updatedAt'])
+          ) ||
+          (
+            (hasPermission('pos_create') || hasPermission('repairs_manage')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalSpentBase', 'balanceBase', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(customerId) && (isAdmin() || hasPermission('customers_manage'));
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isVerifiedUser() && isValidId(supplierId) && isActiveStaff();
+      allow list: if isVerifiedUser() && isActiveStaff();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(supplierId) &&
+        isValidSupplier(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || hasPermission('suppliers_manage'));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(supplierId) &&
+        isValidSupplier(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'contactName', 'phone', 'email', 'category', 'balanceBase', 'notes', 'updatedAt']) &&
+        (isAdmin() || hasPermission('suppliers_manage'));
+
+      allow delete: if isVerifiedUser() && isValidId(supplierId) && (isAdmin() || hasPermission('suppliers_manage'));
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isVerifiedUser() && isValidId(invoiceId) && isActiveStaff();
+      allow list: if isVerifiedUser() && isActiveStaff();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(invoiceId) &&
+        isValidInvoice(incoming()) &&
+        incoming().cashierId == request.auth.uid &&
+        incoming().status == 'completed' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().customerId == '' || exists(/databases/$(database)/documents/customers/$(incoming().customerId)) || existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId))) &&
+        (isAdmin() || (hasPermission('pos_create') && (incoming().discountBase == 0 || hasPermission('pos_discount'))));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(invoiceId) &&
+        isValidInvoice(incoming()) &&
+        incoming().cashierId == existing().cashierId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAmountBase', 'notes', 'updatedAt'])
+          ) ||
+          (
+            existing().status != 'voided' &&
+            hasPermission('pos_void') &&
+            incoming().status == 'voided' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(invoiceId) && isAdmin();
+    }
+
+    match /repairs/{repairId} {
+      allow get: if isVerifiedUser() && isValidId(repairId) && isActiveStaff();
+      allow list: if isVerifiedUser() && isActiveStaff();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(repairId) &&
+        isValidRepair(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().customerId == '' || exists(/databases/$(database)/documents/customers/$(incoming().customerId)) || existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId))) &&
+        (isAdmin() || hasPermission('repairs_manage'));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(repairId) &&
+        isValidRepair(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deviceBrand', 'deviceModel', 'imei', 'passcode', 'issueDescription',
+              'diagnosisNotes', 'status', 'currency', 'exchangeRate', 'partsUsed',
+              'partsCostBase', 'laborFeeBase', 'totalBase', 'depositBase',
+              'technicianId', 'technicianName', 'updatedAt'
+            ])
+          ) ||
+          (
+            !(existing().status in ['delivered', 'cancelled']) &&
+            hasPermission('repairs_manage') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deviceBrand', 'deviceModel', 'imei', 'passcode', 'issueDescription',
+              'diagnosisNotes', 'status', 'currency', 'exchangeRate', 'partsUsed',
+              'partsCostBase', 'laborFeeBase', 'totalBase', 'depositBase',
+              'technicianId', 'technicianName', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(repairId) && isAdmin();
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isVerifiedUser() && isValidId(expenseId) && (isAdmin() || hasPermission('expenses_manage') || hasPermission('reports_view'));
+      allow list: if isVerifiedUser() && (isAdmin() || hasPermission('expenses_manage') || hasPermission('reports_view'));
+
+      allow create: if isVerifiedUser() &&
+        isValidId(expenseId) &&
+        isValidExpense(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().supplierId == '' || exists(/databases/$(database)/documents/suppliers/$(incoming().supplierId)) || existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplierId))) &&
+        (isAdmin() || hasPermission('expenses_manage') || hasPermission('suppliers_manage'));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(expenseId) &&
+        isValidExpense(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'amountOriginal', 'currency', 'exchangeRate',
+          'amountBase', 'supplierId', 'reference', 'notes', 'expenseDate', 'updatedAt'
+        ]) &&
+        (isAdmin() || hasPermission('expenses_manage'));
+
+      allow delete: if isVerifiedUser() && isValidId(expenseId) && (isAdmin() || hasPermission('expenses_manage'));
+    }
+  }
+}

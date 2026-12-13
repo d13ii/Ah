@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141418"/>
+      <stop offset="100%" stop-color="#070709"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="76" y1="52" x2="436" y2="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF0B8"/>
+      <stop offset="40%" stop-color="#D4AF37"/>
+      <stop offset="75%" stop-color="#B8860B"/>
+      <stop offset="100%" stop-color="#F5D77F"/>
+    </linearGradient>
+    <linearGradient id="screenGrad" x1="168" y1="96" x2="352" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D1B15"/>
+      <stop offset="55%" stop-color="#0D0D11"/>
+      <stop offset="100%" stop-color="#18140C"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" stroke="url(#goldGrad)" stroke-width="10"/>
+  <rect x="46" y="46" width="420" height="420" rx="74" stroke="#D4AF37" stroke-opacity="0.28" stroke-width="3"/>
+
+  <!-- Smartphone Frame -->
+  <rect x="154" y="96" width="204" height="320" rx="38" fill="url(#screenGrad)" stroke="url(#goldGrad)" stroke-width="13"/>
+
+  <!-- Top Speaker / Dynamic Island -->
+  <rect x="218" y="122" width="76" height="13" rx="6.5" fill="url(#goldGrad)"/>
+
+  <!-- Crown Emblem -->
+  <path d="M188 278L203 203L233 236L256 188L279 236L309 203L324 278H188Z" fill="url(#goldGrad)"/>
+  <rect x="188" y="289" width="136" height="17" rx="8.5" fill="url(#goldGrad)"/>
+  <circle cx="203" cy="192" r="9.5" fill="#FFF3C4"/>
+  <circle cx="256" cy="177" r="11.5" fill="#FFF3C4"/>
+  <circle cx="309" cy="192" r="9.5" fill="#FFF3C4"/>
+
+  <!-- Precision Circuit Line & Home Bar -->
+  <path d="M200 334H235L245 347H267L277 334H312" stroke="url(#goldGrad)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="224" y="378" width="64" height="11" rx="5.5" fill="url(#goldGrad)" fill-opacity="0.75"/>
+</svg>

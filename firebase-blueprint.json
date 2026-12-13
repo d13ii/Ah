@@ -1,0 +1,244 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Application staff user profile, role, and granular permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "manager", "cashier", "technician", "accountant", "pending"]
+        },
+        "isActive": { "type": "boolean" },
+        "permissions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "isActive", "permissions", "createdAt", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Pre-configured staff role and granular permissions keyed by encoded email.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "manager", "cashier", "technician", "accountant"]
+        },
+        "permissions": { "type": "object" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "role", "permissions", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Store profile, tax configuration, and multi-currency exchange rates.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "maxLength": 100 },
+        "storePhone": { "type": "string", "maxLength": 40 },
+        "storeAddress": { "type": "string", "maxLength": 200 },
+        "taxNumber": { "type": "string", "maxLength": 60 },
+        "taxRate": { "type": "number" },
+        "baseCurrency": { "type": "string", "maxLength": 10 },
+        "currencies": { "type": "array" },
+        "invoiceFooter": { "type": "string", "maxLength": 300 },
+        "repairTerms": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeName", "storePhone", "storeAddress", "taxNumber", "taxRate", "baseCurrency", "currencies", "invoiceFooter", "repairTerms", "updatedBy", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Mobile devices, accessories, and spare parts inventory item.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "maxLength": 60 },
+        "name": { "type": "string", "maxLength": 120 },
+        "brand": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "enum": ["phones", "accessories", "parts", "used_phones"] },
+        "imei": { "type": "string", "maxLength": 60 },
+        "costPrice": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "warrantyMonths": { "type": "number" },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "name", "brand", "category", "imei", "costPrice", "salePrice", "stock", "minStock", "warrantyMonths", "supplierId", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Retail and repair customer record.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "totalSpentBase": { "type": "number" },
+        "balanceBase": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "email", "address", "notes", "totalSpentBase", "balanceBase", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Device and spare parts supplier record.",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string", "maxLength": 120 },
+        "contactName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 60 },
+        "balanceBase": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyName", "contactName", "phone", "email", "category", "balanceBase", "notes", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "POS sales invoice with multi-currency snapshot and bounded line items.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "currency": { "type": "string", "maxLength": 10 },
+        "exchangeRate": { "type": "number" },
+        "items": { "type": "array" },
+        "subtotalBase": { "type": "number" },
+        "discountBase": { "type": "number" },
+        "taxBase": { "type": "number" },
+        "totalBase": { "type": "number" },
+        "totalCostBase": { "type": "number" },
+        "paidAmountBase": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "card", "transfer", "credit"] },
+        "status": { "type": "string", "enum": ["completed", "voided"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "cashierId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cashierName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNumber", "customerId", "customerName", "customerPhone", "currency", "exchangeRate", "items", "subtotalBase", "discountBase", "taxBase", "totalBase", "totalCostBase", "paidAmountBase", "paymentMethod", "status", "notes", "cashierId", "cashierName", "createdAt", "updatedAt"]
+    },
+    "RepairTicket": {
+      "title": "RepairTicket",
+      "description": "Mobile maintenance and repair job ticket.",
+      "type": "object",
+      "properties": {
+        "ticketNumber": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "deviceBrand": { "type": "string", "maxLength": 60 },
+        "deviceModel": { "type": "string", "maxLength": 80 },
+        "imei": { "type": "string", "maxLength": 60 },
+        "passcode": { "type": "string", "maxLength": 40 },
+        "issueDescription": { "type": "string", "maxLength": 500 },
+        "diagnosisNotes": { "type": "string", "maxLength": 500 },
+        "status": {
+          "type": "string",
+          "enum": ["received", "diagnosing", "waiting_parts", "repairing", "ready", "delivered", "cancelled"]
+        },
+        "currency": { "type": "string", "maxLength": 10 },
+        "exchangeRate": { "type": "number" },
+        "partsUsed": { "type": "array" },
+        "partsCostBase": { "type": "number" },
+        "laborFeeBase": { "type": "number" },
+        "totalBase": { "type": "number" },
+        "depositBase": { "type": "number" },
+        "technicianId": { "type": "string", "maxLength": 128 },
+        "technicianName": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketNumber", "customerId", "customerName", "customerPhone", "deviceBrand", "deviceModel", "imei", "passcode", "issueDescription", "diagnosisNotes", "status", "currency", "exchangeRate", "partsUsed", "partsCostBase", "laborFeeBase", "totalBase", "depositBase", "technicianId", "technicianName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operating expense or supplier inventory purchase record.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 120 },
+        "category": {
+          "type": "string",
+          "enum": ["rent", "salaries", "utilities", "inventory_purchase", "marketing", "maintenance", "other"]
+        },
+        "amountOriginal": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 10 },
+        "exchangeRate": { "type": "number" },
+        "amountBase": { "type": "number" },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "reference": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "expenseDate": { "type": "string", "maxLength": 20, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "amountOriginal", "currency", "exchangeRate", "amountBase", "supplierId", "reference", "notes", "expenseDate", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Staff user accounts, roles, and granular permission flags."
+    },
+    "/staff_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Pre-authorized staff email invitations and permission templates."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store profile, tax settings, and multi-currency exchange rates."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Inventory catalog of mobile devices, accessories, and spare parts."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer directory and credit/purchase totals."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Supplier directory and payables tracking."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Sales invoices with multi-currency snapshots."
+    },
+    "/repairs/{repairId}": {
+      "schema": { "$ref": "#/entities/RepairTicket" },
+      "description": "Mobile maintenance and repair job tickets."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Business operating expenses and supplier restock costs."
+    }
+  }
+}
